@@ -1,0 +1,106 @@
+{
+  "dataset_path": "path/to/evaluation_data.yaml>",
+  "total_samples": 32,
+  "score": 66,
+  "max_score": 100,
+  "percentage": 66.0,
+  "grade": "Bronze",
+  "behavior_rate": 1.0,
+  "scenario_counts": {
+    "happy_path": 24,
+    "negative": 7,
+    "edge_case": 1,
+    "multi_turn": 0
+  },
+  "scoring_breakdown": {
+    "Production Fidelity": {
+      "score": 5,
+      "max": 20
+    },
+    "Scenario Coverage": {
+      "score": 16,
+      "max": 20
+    },
+    "Grounding & Response Quality": {
+      "score": 8,
+      "max": 20
+    },
+    "Human Verification": {
+      "score": 15,
+      "max": 15
+    },
+    "Redundancy & Variety": {
+      "score": 10,
+      "max": 10
+    },
+    "Synthetic Data Controls": {
+      "score": 5,
+      "max": 5
+    },
+    "Regression Readiness": {
+      "score": 7,
+      "max": 10
+    }
+  },
+  "issues": [
+    "No production-anchored samples detected",
+    "Missing source grounding for retrieval scenarios",
+    "Missing evaluation methods",
+    "Need dataset versioning and repeatability validation"
+  ],
+  "field_completeness": {
+    "sample_id": {
+      "name": "Sample ID",
+      "populated": 32,
+      "missing": 0,
+      "percentage": 100.0
+    },
+    "input": {
+      "name": "Input/Query",
+      "populated": 32,
+      "missing": 0,
+      "percentage": 100.0
+    },
+    "expected_response": {
+      "name": "Expected Response",
+      "populated": 32,
+      "missing": 0,
+      "percentage": 100.0
+    },
+    "expected_intent": {
+      "name": "Expected Intent",
+      "populated": 0,
+      "missing": 32,
+      "percentage": 0.0
+    },
+    "expected_keywords": {
+      "name": "Expected Keywords",
+      "populated": 0,
+      "missing": 32,
+      "percentage": 0.0
+    },
+    "expected_tool_calls": {
+      "name": "Expected Tool Calls",
+      "populated": 0,
+      "missing": 32,
+      "percentage": 0.0
+    },
+    "tags": {
+      "name": "Tags/Categories",
+      "populated": 0,
+      "missing": 32,
+      "percentage": 0.0
+    },
+    "eval_types": {
+      "name": "Evaluation Types",
+      "populated": 0,
+      "missing": 32,
+      "percentage": 0.0
+    }
+  },
+  "duplicate_analysis": {
+    "duplicate_groups_count": 0,
+    "total_duplicate_samples": 0,
+    "duplicate_groups": []
+  }
+}

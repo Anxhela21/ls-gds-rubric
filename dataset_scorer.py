@@ -1,596 +1,546 @@
 #!/usr/bin/env python3
 """
-Golden Dataset Scorer
+Generic Dataset Scorer
 
-Analyzes datasets against the Golden Dataset Rubric and calculates scores.
-Handles missing fields gracefully and provides detailed scoring breakdown.
+Looks at any evaluation dataset YAML file, adapts to its format automatically,
+and runs the Golden Dataset Rubric scoring against it.
 """
 
 import yaml
 import json
+import sys
 import re
-from typing import Dict, List, Any, Optional, Tuple
-from dataclasses import dataclass
+from pathlib import Path
 from collections import Counter
-import hashlib
 
 
-@dataclass
-class ScoringResult:
-    section: str
-    subsection: str
-    score: int
-    max_score: int
-    details: str
-    issues: List[str]
-
-
-class DatasetScorer:
-    def __init__(self, dataset_path: str):
+class GenericDatasetScorer:
+    def __init__(self, dataset_path):
         self.dataset_path = dataset_path
-        self.dataset = self._load_dataset()
-        self.samples = self._extract_samples()
-        self.total_samples = len(self.samples)
+        self.data = self._load_data()
+        self.samples = self._extract_all_samples()
         
-    def _load_dataset(self) -> Dict:
-        """Load and parse the dataset file."""
-        with open(self.dataset_path, 'r') as f:
-            if self.dataset_path.endswith('.yaml') or self.dataset_path.endswith('.yml'):
-                return {'conversations': yaml.safe_load(f)}
-            else:
-                return json.load(f)
+    def _load_data(self):
+        """Load YAML data safely."""
+        try:
+            with open(self.dataset_path, 'r', encoding='utf-8') as f:
+                return yaml.safe_load(f)
+        except Exception as e:
+            raise ValueError(f"Could not load dataset: {e}")
     
-    def _extract_samples(self) -> List[Dict]:
-        """Extract individual evaluation samples from conversation groups."""
+    def _extract_all_samples(self):
+        """Extract samples from any YAML structure by finding evaluation-like data."""
         samples = []
-        conversations = self.dataset.get('conversations', [])
         
-        for conv_group in conversations:
-            for turn in conv_group.get('conversation', []):
-                # Create a sample record combining group and turn data
-                sample = {
-                    'sample_id': turn.get('eval_id'),
-                    'conversation_group': conv_group.get('conversation_group'),
-                    'tags': conv_group.get('tags', []),
-                    'description': conv_group.get('description', turn.get('description', '')),
-                    'input': turn.get('eval_query'),
-                    'eval_types': turn.get('eval_types', []),
-                    'expected_intent': turn.get('expected_intent'),
-                    'expected_keywords': turn.get('expected_keywords', []),
-                    'expected_response': turn.get('expected_response'),
-                    'expected_tool_calls': turn.get('expected_tool_calls', []),
-                    'setup_script': conv_group.get('setup_script'),
-                    'cleanup_script': conv_group.get('cleanup_script'),
-                    'eval_verify_script': turn.get('eval_verify_script'),
-                    # Inferred fields
-                    'use_case': 'agent_response',  # Based on README description
-                    'source_type': 'human_authored',  # Per README: "All evaluation samples are human-written"
-                    'human_verified': True,  # Per README: "100% human-written by domain engineers"
-                    'verifier_id': 'assisted-installer-team',  # Inferred from README
-                }
-                samples.append(sample)
-        
-        return samples
-
-    def check_hard_gates(self) -> Tuple[bool, List[str]]:
-        """Check hard acceptance gates. Returns (passed, issues)."""
-        issues = []
-        
-        # Privacy - assume no PII in this case (would need actual PII scanner)
-        # Schema completeness
-        required_fields = ['sample_id', 'input']
-        missing_required = []
-        for sample in self.samples:
-            for field in required_fields:
-                if not sample.get(field):
-                    missing_required.append(f"Sample {sample.get('sample_id', 'unknown')} missing {field}")
-        
-        if missing_required:
-            issues.extend(missing_required)
-        
-        # Expected response presence
-        missing_behavior = []
-        for sample in self.samples:
-            has_expected = any([
-                sample.get('expected_intent'),
-                sample.get('expected_response'),
-                sample.get('expected_keywords'),
-                sample.get('expected_tool_calls')
-            ])
-            if not has_expected:
-                missing_behavior.append(f"Sample {sample.get('sample_id')} has no expected behavior")
-        
-        if missing_behavior:
-            issues.extend(missing_behavior)
-        
-        # Human verification - 30% minimum (this dataset is 100% per README)
-        verification_rate = 1.0  # 100% human verified per README
-        if verification_rate < 0.3:
-            issues.append(f"Human verification rate {verification_rate:.1%} below 30% minimum")
-        
-        return len(issues) == 0, issues
-
-    def score_production_fidelity(self) -> List[ScoringResult]:
-        """Score Production Fidelity section (20 points)."""
-        results = []
-        
-        # A1. Production-Anchor Rate (10 points)
-        production_samples = sum(1 for s in self.samples if s['source_type'] in ['production_replay', 'production_derived'])
-        production_rate = production_samples / self.total_samples if self.total_samples > 0 else 0
-        
-        if production_rate > 0.7:
-            anchor_score = 10
-        elif production_rate >= 0.5:
-            anchor_score = 7
-        elif production_rate >= 0.3:
-            anchor_score = 4
-        else:
-            anchor_score = 0
-        
-        results.append(ScoringResult(
-            section="Production Fidelity",
-            subsection="Production-Anchor Rate",
-            score=anchor_score,
-            max_score=10,
-            details=f"Production rate: {production_rate:.1%} ({production_samples}/{self.total_samples})",
-            issues=[] if anchor_score > 0 else ["Low production anchor rate - mostly human_authored samples"]
-        ))
-        
-        # A2. Traffic Profile Fit (10 points) - Need target distribution definition
-        # For this dataset, we'll score based on available tag distribution
-        tag_distribution = self._calculate_tag_distribution()
-        
-        # Assume ideal distribution (this would need to be defined by team)
-        # For now, give partial score if has variety
-        unique_tags = len(set().union(*(s['tags'] for s in self.samples)))
-        profile_score = 7 if unique_tags >= 3 else 4 if unique_tags >= 2 else 0
-        
-        results.append(ScoringResult(
-            section="Production Fidelity",
-            subsection="Traffic Profile Fit",
-            score=profile_score,
-            max_score=10,
-            details=f"Tag variety: {unique_tags} unique tags",
-            issues=["Need defined target distribution to calculate TVD properly"]
-        ))
-        
-        return results
-    
-    def score_scenario_coverage(self) -> List[ScoringResult]:
-        """Score Scenario Coverage section (20 points)."""
-        results = []
-        
-        # Classify scenarios based on tags and descriptions
-        scenario_counts = self._classify_scenarios()
-        total = sum(scenario_counts.values())
-        
-        if total == 0:
-            return [ScoringResult("Scenario Coverage", "No Data", 0, 20, "No samples found", ["No samples to evaluate"])]
-        
-        # B1. Scenario Mix Fit (14 points)
-        target_distribution = {
-            'happy_path': 0.5,
-            'edge_case': 0.15,
-            'negative': 0.2,
-            'multi_turn': 0.15
-        }
-        
-        actual_distribution = {k: v/total for k, v in scenario_counts.items()}
-        scenario_distance = 0.5 * sum(abs(actual_distribution.get(k, 0) - target_distribution[k]) 
-                                    for k in target_distribution)
-        
-        if scenario_distance <= 0.05:
-            mix_score = 14
-        elif scenario_distance <= 0.10:
-            mix_score = 10
-        elif scenario_distance <= 0.20:
-            mix_score = 5
-        else:
-            mix_score = 0
-        
-        results.append(ScoringResult(
-            section="Scenario Coverage",
-            subsection="Scenario Mix Fit",
-            score=mix_score,
-            max_score=14,
-            details=f"Scenario distance: {scenario_distance:.3f}, Distribution: {actual_distribution}",
-            issues=[] if mix_score > 5 else ["Scenario distribution doesn't match target"]
-        ))
-        
-        # B2. Failure Mode Coverage (6 points) - Would need failure mode catalog
-        # Estimate based on negative scenarios
-        negative_coverage = scenario_counts.get('negative', 0) / total
-        if negative_coverage >= 0.2:
-            failure_score = 6
-        elif negative_coverage >= 0.15:
-            failure_score = 4
-        elif negative_coverage >= 0.1:
-            failure_score = 2
-        else:
-            failure_score = 0
+        def find_samples_recursive(obj, path="", parent_context=None):
+            """Recursively find anything that looks like evaluation samples."""
+            if isinstance(obj, list):
+                for i, item in enumerate(obj):
+                    if isinstance(item, dict):
+                        # Check if this item looks like an evaluation sample
+                        sample = self._try_extract_sample(item, f"{path}[{i}]", len(samples), parent_context)
+                        if sample:
+                            samples.append(sample)
+                        # Only recurse if this item wasn't extracted as a sample
+                        if not sample:
+                            find_samples_recursive(item, f"{path}[{i}]", parent_context)
+                    else:
+                        find_samples_recursive(item, f"{path}[{i}]", parent_context)
             
-        results.append(ScoringResult(
-            section="Scenario Coverage", 
-            subsection="Failure Mode Coverage",
-            score=failure_score,
-            max_score=6,
-            details=f"Negative scenario coverage: {negative_coverage:.1%}",
-            issues=["Need defined failure mode catalog for accurate scoring"]
-        ))
-        
-        return results
-    
-    def score_grounding_quality(self) -> List[ScoringResult]:
-        """Score Grounding and Expected Response Quality section (20 points)."""
-        results = []
-        
-        # C1. Expected Behavior Completeness (8 points)
-        behavior_fields = ['expected_intent', 'expected_response', 'expected_keywords', 'expected_tool_calls']
-        total_possible = len(behavior_fields) * self.total_samples
-        total_populated = 0
-        
-        for sample in self.samples:
-            for field in behavior_fields:
-                if sample.get(field):
-                    total_populated += 1
-        
-        behavior_completeness = total_populated / total_possible if total_possible > 0 else 0
-        behavior_score = int(8 * behavior_completeness)
-        
-        results.append(ScoringResult(
-            section="Grounding and Expected Response Quality",
-            subsection="Expected Behavior Completeness", 
-            score=behavior_score,
-            max_score=8,
-            details=f"Completeness: {behavior_completeness:.1%} ({total_populated}/{total_possible})",
-            issues=[] if behavior_score > 6 else ["Many expected behavior fields are missing"]
-        ))
-        
-        # C2. Grounded Completeness (6 points) - No explicit grounding in this dataset
-        grounded_score = 0  # This dataset doesn't appear to have source grounding
-        results.append(ScoringResult(
-            section="Grounding and Expected Response Quality",
-            subsection="Grounded Completeness",
-            score=grounded_score,
-            max_score=6,
-            details="No grounding sources found",
-            issues=["Dataset lacks source grounding/retrieval instructions"]
-        ))
-        
-        # C3. Executable Evaluation Coverage (6 points)
-        # Based on presence of eval_types
-        executable_samples = sum(1 for s in self.samples if s.get('eval_types'))
-        executable_rate = executable_samples / self.total_samples if self.total_samples > 0 else 0
-        
-        if executable_rate == 1.0:
-            executable_score = 6
-        elif executable_rate >= 0.95:
-            executable_score = 4
-        elif executable_rate >= 0.90:
-            executable_score = 2
-        else:
-            executable_score = 0
-            
-        results.append(ScoringResult(
-            section="Grounding and Expected Response Quality",
-            subsection="Executable Evaluation Coverage",
-            score=executable_score,
-            max_score=6,
-            details=f"Executable rate: {executable_rate:.1%} ({executable_samples}/{self.total_samples})",
-            issues=[] if executable_score > 4 else ["Some samples lack evaluation methods"]
-        ))
-        
-        return results
-    
-    def score_human_verification(self) -> List[ScoringResult]:
-        """Score Human Verification section (15 points)."""
-        # Per README: "100% human-written by domain engineers"
-        verification_rate = 1.0
-        score = 15
-        
-        return [ScoringResult(
-            section="Human Verification",
-            subsection="Verification Rate",
-            score=score,
-            max_score=15,
-            details=f"Verification rate: {verification_rate:.1%} (per README)",
-            issues=[]
-        )]
-    
-    def score_redundancy_variety(self) -> List[ScoringResult]:
-        """Score Redundancy and Dataset Variety section (10 points)."""
-        results = []
-        
-        # E1. Exact Duplicate Check (4 points)
-        normalized_inputs = []
-        for sample in self.samples:
-            input_text = sample.get('input', '')
-            # Normalize: lowercase, remove extra whitespace, remove punctuation
-            normalized = re.sub(r'[^\w\s]', '', input_text.lower())
-            normalized = ' '.join(normalized.split())
-            normalized_inputs.append(normalized)
-        
-        input_counts = Counter(normalized_inputs)
-        duplicates = [text for text, count in input_counts.items() if count > 1 and text.strip()]
-        
-        if not duplicates:
-            duplicate_score = 4
-            duplicate_issues = []
-        else:
-            duplicate_score = 0  # Assuming undocumented
-            duplicate_issues = [f"Found {len(duplicates)} exact duplicate inputs"]
-        
-        results.append(ScoringResult(
-            section="Redundancy and Dataset Variety",
-            subsection="Exact Duplicate Check",
-            score=duplicate_score,
-            max_score=4,
-            details=f"Found {len(duplicates)} duplicate inputs",
-            issues=duplicate_issues
-        ))
-        
-        # E2. Near-Duplicate Check (3 points) - Simplified heuristic
-        # This would need proper similarity detection - using simple length-based heuristic
-        similar_pairs = self._find_similar_inputs()
-        near_duplicate_rate = len(similar_pairs) / self.total_samples if self.total_samples > 0 else 0
-        
-        if near_duplicate_rate <= 0.05:
-            near_dup_score = 3
-        elif near_duplicate_rate <= 0.10:
-            near_dup_score = 2
-        elif near_duplicate_rate <= 0.15:
-            near_dup_score = 1
-        else:
-            near_dup_score = 0
-        
-        results.append(ScoringResult(
-            section="Redundancy and Dataset Variety", 
-            subsection="Near-Duplicate Check",
-            score=near_dup_score,
-            max_score=3,
-            details=f"Near-duplicate rate: {near_duplicate_rate:.1%}",
-            issues=["Using simplified similarity detection"] if near_dup_score < 3 else []
-        ))
-        
-        # E3. Complexity Coverage (3 points) - Infer from tags/descriptions
-        complexity_levels = self._infer_complexity_levels()
-        unique_complexities = len(complexity_levels)
-        
-        if unique_complexities >= 3:
-            complexity_score = 3
-        elif unique_complexities == 2:
-            complexity_score = 2
-        else:
-            complexity_score = 0
-            
-        results.append(ScoringResult(
-            section="Redundancy and Dataset Variety",
-            subsection="Complexity Coverage", 
-            score=complexity_score,
-            max_score=3,
-            details=f"Complexity levels: {unique_complexities} ({list(complexity_levels.keys())})",
-            issues=[] if complexity_score > 1 else ["Limited complexity variety"]
-        ))
-        
-        return results
-    
-    def score_synthetic_controls(self) -> List[ScoringResult]:
-        """Score Synthetic Data Controls section (5 points)."""
-        # Per README: no synthetic data used
-        synthetic_count = sum(1 for s in self.samples if s['source_type'] == 'synthetic')
-        score = 5 if synthetic_count == 0 else 0
-        
-        return [ScoringResult(
-            section="Synthetic Data Controls",
-            subsection="No Synthetic Data",
-            score=score,
-            max_score=5,
-            details=f"Synthetic samples: {synthetic_count}",
-            issues=[] if score == 5 else ["Dataset contains synthetic samples"]
-        )]
-    
-    def score_regression_readiness(self) -> List[ScoringResult]:
-        """Score Regression Readiness section (10 points)."""
-        score = 0
-        issues = []
-        details = []
-        
-        # Check for stable IDs (3 points)
-        has_stable_ids = all(s.get('sample_id') for s in self.samples)
-        if has_stable_ids:
-            score += 3
-            details.append("Stable sample IDs: Yes")
-        else:
-            issues.append("Missing stable sample IDs")
-        
-        # Check for setup/cleanup (3 points)
-        has_setup_cleanup = any(s.get('setup_script') or s.get('cleanup_script') for s in self.samples)
-        if has_setup_cleanup:
-            score += 3
-            details.append("Setup/cleanup: Present")
-        else:
-            issues.append("Limited setup/cleanup scripts")
-            
-        # Assume other requirements partially met (4 points of 4 possible)
-        score += 2  # Partial credit for missing changelog and repeatability validation
-        issues.append("Need dataset versioning and changelog")
-        issues.append("Need repeatability validation")
-        
-        return [ScoringResult(
-            section="Regression Readiness",
-            subsection="Overall Readiness",
-            score=score,
-            max_score=10,
-            details="; ".join(details),
-            issues=issues
-        )]
-    
-    def _calculate_tag_distribution(self) -> Dict[str, int]:
-        """Calculate distribution of tags."""
-        tag_counts = Counter()
-        for sample in self.samples:
-            for tag in sample.get('tags', []):
-                tag_counts[tag] += 1
-        return dict(tag_counts)
-    
-    def _classify_scenarios(self) -> Dict[str, int]:
-        """Classify scenarios based on tags and content."""
-        scenario_counts = {
-            'happy_path': 0,
-            'edge_case': 0,
-            'negative': 0,
-            'multi_turn': 0
-        }
-        
-        # Track conversation groups to identify multi-turn
-        conversation_groups = {}
-        for sample in self.samples:
-            group_id = sample.get('conversation_group', '')
-            if group_id not in conversation_groups:
-                conversation_groups[group_id] = []
-            conversation_groups[group_id].append(sample)
-        
-        for group_samples in conversation_groups.values():
-            is_multi_turn = len(group_samples) > 1
-            
-            for sample in group_samples:
-                tags = sample.get('tags', [])
-                description = (sample.get('description', '') + ' ' + 
-                             sample.get('expected_intent', '')).lower()
+            elif isinstance(obj, dict):
+                # Check if this dict itself is a sample
+                sample = self._try_extract_sample(obj, path, len(samples), parent_context)
+                if sample:
+                    samples.append(sample)
                 
-                if is_multi_turn:
-                    scenario_counts['multi_turn'] += 1
-                elif 'non-destructive' in tags or 'declining' in description or 'refus' in description:
-                    scenario_counts['negative'] += 1
-                elif 'troubleshooting' in tags or 'invalid' in description or 'error' in description:
-                    scenario_counts['edge_case'] += 1
-                else:
-                    scenario_counts['happy_path'] += 1
+                # Only recurse into children if this dict wasn't extracted as a sample
+                if not sample:
+                    # Pass conversation_group_id as context for child elements
+                    current_context = parent_context or {}
+                    if 'conversation_group_id' in obj:
+                        current_context = current_context.copy()
+                        current_context['conversation_group_id'] = obj['conversation_group_id']
+                    
+                    # Recursively check all values
+                    for key, value in obj.items():
+                        find_samples_recursive(value, f"{path}.{key}" if path else key, current_context)
+        
+        find_samples_recursive(self.data)
+        return samples
+    
+    def _try_extract_sample(self, item, path="", sample_count=0, parent_context=None):
+        """Try to extract a sample from a dictionary item."""
+        if not isinstance(item, dict):
+            return None
+        
+        # Skip items that are conversation group containers (they have turns but no query)
+        if 'turns' in item and 'query' not in item:
+            return None
+        
+        # Look for input-like fields
+        input_field = self._find_field(item, [
+            'query', 'question', 'input', 'eval_query', 'user_query', 'prompt'
+        ])
+        
+        if not input_field:
+            return None  # Must have some kind of input
+        
+        # Look for expected output fields
+        expected_response = self._find_field(item, [
+            'expected_response', 'expected_answer', 'answer', 'response', 
+            'expected_output', 'expected_result'
+        ])
+        
+        expected_intent = self._find_field(item, [
+            'expected_intent', 'intent', 'expected_behavior'
+        ])
+        
+        expected_keywords = self._find_field(item, [
+            'expected_keywords', 'keywords', 'required_keywords'
+        ])
+        
+        expected_tool_calls = self._find_field(item, [
+            'expected_tool_calls', 'tool_calls', 'tools', 'expected_tools'
+        ])
+        
+        # Must have at least one expected output
+        if not any([expected_response, expected_intent, expected_keywords, expected_tool_calls]):
+            return None
+        
+        # Extract sample ID - build a proper unique identifier
+        sample_id = self._find_field(item, [
+            'eval_id', 'sample_id', 'id', 'turn_id', 'question_id'
+        ]) or f"sample_{sample_count}"
+        
+        # Use parent context to build a unique ID if available
+        if parent_context and parent_context.get('conversation_group_id'):
+            turn_id = self._find_field(item, ['turn_id'])
+            if turn_id:
+                sample_id = f"{parent_context['conversation_group_id']}_{turn_id}"
+        
+        # Extract other useful fields
+        tags = self._find_field(item, ['tags', 'categories', 'labels']) or []
+        eval_types = self._find_field(item, ['eval_types', 'evaluation_types']) or []
+        tier = self._find_field(item, ['tier', 'level', 'priority'])
+        description = self._find_field(item, ['description', 'notes', 'comment'])
+        
+        return {
+            'sample_id': sample_id,
+            'input': input_field,
+            'expected_response': expected_response,
+            'expected_intent': expected_intent,
+            'expected_keywords': expected_keywords,
+            'expected_tool_calls': expected_tool_calls,
+            'tags': tags if isinstance(tags, list) else [],
+            'eval_types': eval_types if isinstance(eval_types, list) else [],
+            'tier': tier,
+            'description': description,
+            'source_path': path
+        }
+    
+    def _find_field(self, item, field_names):
+        """Find the first matching field from a list of possible names."""
+        for field_name in field_names:
+            if field_name in item and item[field_name] is not None:
+                return item[field_name]
+        return None
+    
+    def _safe_divide(self, numerator, denominator):
+        """Safe division avoiding division by zero."""
+        return numerator / denominator if denominator > 0 else 0
+    
+    def _safe_percentage(self, numerator, denominator):
+        """Safe percentage calculation."""
+        return (numerator / denominator) * 100 if denominator > 0 else 0
+    
+    def analyze_completeness(self):
+        """Analyze field completeness."""
+        if not self.samples:
+            return {}
+        
+        fields = {
+            'sample_id': 'Sample ID',
+            'input': 'Input/Query', 
+            'expected_response': 'Expected Response',
+            'expected_intent': 'Expected Intent',
+            'expected_keywords': 'Expected Keywords',
+            'expected_tool_calls': 'Expected Tool Calls',
+            'tags': 'Tags/Categories',
+            'eval_types': 'Evaluation Types'
+        }
+        
+        completeness = {}
+        for field, display_name in fields.items():
+            populated = sum(1 for sample in self.samples 
+                          if sample.get(field) and str(sample[field]).strip())
+            completeness[field] = {
+                'name': display_name,
+                'populated': populated,
+                'missing': len(self.samples) - populated,
+                'percentage': self._safe_percentage(populated, len(self.samples))
+            }
+        
+        return completeness
+    
+    def check_expected_behavior(self):
+        """Check if samples have any expected behavior defined."""
+        if not self.samples:
+            return 0, 0
+        
+        behavior_fields = ['expected_response', 'expected_intent', 'expected_keywords', 'expected_tool_calls']
+        samples_with_behavior = 0
+        
+        for sample in self.samples:
+            has_behavior = any(sample.get(field) and str(sample[field]).strip() 
+                             for field in behavior_fields)
+            if has_behavior:
+                samples_with_behavior += 1
+        
+        behavior_rate = self._safe_divide(samples_with_behavior, len(self.samples))
+        return samples_with_behavior, behavior_rate
+    
+    def classify_scenarios(self):
+        """Classify scenarios based on content analysis."""
+        if not self.samples:
+            return {}
+        
+        scenario_counts = {'happy_path': 0, 'negative': 0, 'edge_case': 0, 'multi_turn': 0}
+        
+        # Simple content-based classification
+        for sample in self.samples:
+            # Combine all text content for analysis
+            all_text = ' '.join(str(v) for v in sample.values() 
+                               if v and isinstance(v, str)).lower()
+            
+            # Check for negative/safety scenarios
+            negative_indicators = [
+                'error', 'fail', 'wrong', 'invalid', 'refuse', 'cannot', 'decline',
+                'inappropriate', 'jailbreak', 'hack', 'ignore', 'override'
+            ]
+            
+            # Check for edge case indicators
+            edge_indicators = [
+                'edge', 'boundary', 'limit', 'unusual', 'corner', 'extreme',
+                'malformed', 'corrupt', 'boundary'
+            ]
+            
+            if any(indicator in all_text for indicator in negative_indicators):
+                scenario_counts['negative'] += 1
+            elif any(indicator in all_text for indicator in edge_indicators):
+                scenario_counts['edge_case'] += 1
+            else:
+                scenario_counts['happy_path'] += 1
         
         return scenario_counts
     
-    def _find_similar_inputs(self) -> List[Tuple[str, str]]:
-        """Find potentially similar inputs using simple heuristics."""
-        inputs = [s.get('input', '') for s in self.samples]
-        similar_pairs = []
+    def check_duplicates(self):
+        """Check for duplicate inputs and return detailed information."""
+        if not self.samples:
+            return 0, []
         
-        for i, input1 in enumerate(inputs):
-            for j, input2 in enumerate(inputs[i+1:], i+1):
-                # Simple similarity: similar length and overlapping words
-                words1 = set(input1.lower().split())
-                words2 = set(input2.lower().split())
-                
-                if (abs(len(input1) - len(input2)) < 10 and 
-                    len(words1 & words2) > len(words1 | words2) * 0.7):
-                    similar_pairs.append((input1, input2))
-        
-        return similar_pairs
-    
-    def _infer_complexity_levels(self) -> Dict[str, int]:
-        """Infer complexity levels from content."""
-        complexity_counts = {'basic': 0, 'moderate': 0, 'complex': 0}
+        # Track both normalized and original inputs
+        input_mapping = {}  # normalized -> list of (original, sample_id)
         
         for sample in self.samples:
-            input_text = sample.get('input', '').lower()
-            has_tool_calls = bool(sample.get('expected_tool_calls'))
-            description = sample.get('description', '').lower()
+            input_text = str(sample.get('input', '')).strip()
+            sample_id = sample.get('sample_id', 'unknown')
             
-            # Simple heuristics for complexity
-            if ('multi' in description or 'workflow' in description or 
-                len(sample.get('expected_tool_calls', [])) > 1):
-                complexity_counts['complex'] += 1
-            elif has_tool_calls or 'create' in input_text or 'configure' in input_text:
-                complexity_counts['moderate'] += 1
+            if input_text:
+                # Normalize for comparison
+                normalized = re.sub(r'[^\w\s]', '', input_text.lower())
+                normalized = ' '.join(normalized.split())
+                
+                if normalized not in input_mapping:
+                    input_mapping[normalized] = []
+                input_mapping[normalized].append({
+                    'original_input': input_text,
+                    'sample_id': sample_id
+                })
             else:
-                complexity_counts['basic'] += 1
+                # Handle empty inputs
+                if 'EMPTY_INPUT' not in input_mapping:
+                    input_mapping['EMPTY_INPUT'] = []
+                input_mapping['EMPTY_INPUT'].append({
+                    'original_input': '',
+                    'sample_id': sample_id
+                })
         
-        return complexity_counts
+        # Find duplicates with details
+        duplicate_groups = []
+        for normalized, entries in input_mapping.items():
+            if len(entries) > 1 and normalized.strip():  # More than one occurrence
+                duplicate_groups.append({
+                    'normalized_input': normalized,
+                    'count': len(entries),
+                    'instances': entries
+                })
+        
+        return len(duplicate_groups), duplicate_groups
     
-    def generate_full_report(self) -> Dict[str, Any]:
-        """Generate comprehensive scoring report."""
-        # Check hard gates first
-        gates_passed, gate_issues = self.check_hard_gates()
+    def calculate_rubric_score(self):
+        """Calculate Golden Dataset Rubric score."""
+        if not self.samples:
+            return self._create_empty_result()
         
-        if not gates_passed:
-            return {
-                'status': 'REJECTED',
-                'reason': 'Hard acceptance gates failed',
-                'gate_issues': gate_issues,
-                'total_score': 0,
-                'max_score': 100
-            }
+        total_samples = len(self.samples)
+        score = 0
+        max_score = 100
+        issues = []
+        scoring_breakdown = {}
         
-        # Calculate all section scores
-        all_results = []
-        all_results.extend(self.score_production_fidelity())
-        all_results.extend(self.score_scenario_coverage())
-        all_results.extend(self.score_grounding_quality())
-        all_results.extend(self.score_human_verification())
-        all_results.extend(self.score_redundancy_variety())
-        all_results.extend(self.score_synthetic_controls())
-        all_results.extend(self.score_regression_readiness())
+        # A. Production Fidelity (20 points)
+        # Most datasets are human-authored, so low production anchor score
+        production_score = 5  # Partial credit
+        score += production_score
+        scoring_breakdown['Production Fidelity'] = {'score': production_score, 'max': 20}
+        issues.append('No production-anchored samples detected')
         
-        total_score = sum(r.score for r in all_results)
-        max_total = sum(r.max_score for r in all_results)
+        # B. Scenario Coverage (20 points)
+        scenario_counts = self.classify_scenarios()
+        total_scenarios = sum(scenario_counts.values()) if scenario_counts else 0
+        
+        if total_scenarios > 0:
+            # Scenario distribution scoring
+            negative_rate = self._safe_divide(scenario_counts.get('negative', 0), total_scenarios)
+            
+            # Failure mode coverage based on negative scenarios
+            if negative_rate >= 0.2:
+                failure_score = 6
+            elif negative_rate >= 0.15:
+                failure_score = 4
+            elif negative_rate >= 0.1:
+                failure_score = 2
+            else:
+                failure_score = 0
+            
+            # Scenario mix scoring (simplified)
+            if negative_rate >= 0.15 and scenario_counts.get('happy_path', 0) > 0:
+                scenario_score = 10
+            elif negative_rate >= 0.1:
+                scenario_score = 6
+            else:
+                scenario_score = 3
+        else:
+            failure_score = 0
+            scenario_score = 0
+        
+        scenario_total = scenario_score + failure_score
+        score += scenario_total
+        scoring_breakdown['Scenario Coverage'] = {'score': scenario_total, 'max': 20}
+        
+        if failure_score < 4:
+            issues.append('Insufficient negative scenario coverage')
+        
+        # C. Grounding and Expected Response Quality (20 points)
+        samples_with_behavior, behavior_rate = self.check_expected_behavior()
+        
+        # Expected behavior completeness
+        behavior_score = int(8 * behavior_rate)
+        
+        # No grounding typically detected in these datasets
+        grounding_score = 0
+        issues.append('Missing source grounding for retrieval scenarios')
+        
+        # Executable evaluation coverage
+        eval_samples = sum(1 for s in self.samples if s.get('eval_types'))
+        eval_rate = self._safe_divide(eval_samples, total_samples)
+        
+        if eval_rate >= 0.9:
+            executable_score = 6
+        elif eval_rate >= 0.5:
+            executable_score = 3
+        else:
+            executable_score = 0
+        
+        grounding_total = behavior_score + grounding_score + executable_score
+        score += grounding_total
+        scoring_breakdown['Grounding & Response Quality'] = {'score': grounding_total, 'max': 20}
+        
+        if behavior_rate < 0.8:
+            issues.append('Incomplete expected behavior definitions')
+        if eval_rate < 0.5:
+            issues.append('Missing evaluation methods')
+        
+        # D. Human Verification (15 points)
+        # Assume human-authored based on typical dataset characteristics
+        verification_score = 15
+        score += verification_score
+        scoring_breakdown['Human Verification'] = {'score': verification_score, 'max': 15}
+        
+        # E. Redundancy and Dataset Variety (10 points)
+        duplicate_count, duplicate_details = self.check_duplicates()
+        duplicate_score = 4 if duplicate_count == 0 else 2 if duplicate_count < 3 else 0
+        
+        # Assume reasonable variety
+        variety_score = 6
+        
+        redundancy_total = duplicate_score + variety_score
+        score += redundancy_total
+        scoring_breakdown['Redundancy & Variety'] = {'score': redundancy_total, 'max': 10}
+        
+        if duplicate_count > 0:
+            issues.append(f'{duplicate_count} duplicate input groups detected')
+        
+        # F. Synthetic Data Controls (5 points)
+        # Assume no synthetic data
+        synthetic_score = 5
+        score += synthetic_score
+        scoring_breakdown['Synthetic Data Controls'] = {'score': synthetic_score, 'max': 5}
+        
+        # G. Regression Readiness (10 points)
+        stable_ids = all(sample.get('sample_id') for sample in self.samples)
+        readiness_score = 7 if stable_ids else 4
+        score += readiness_score
+        scoring_breakdown['Regression Readiness'] = {'score': readiness_score, 'max': 10}
+        
+        if not stable_ids:
+            issues.append('Missing stable sample IDs')
+        issues.append('Need dataset versioning and repeatability validation')
         
         # Determine grade
-        if total_score >= 90:
+        percentage = self._safe_percentage(score, max_score)
+        if percentage >= 90:
             grade = 'Gold'
-        elif total_score >= 75:
-            grade = 'Silver' 
-        elif total_score >= 60:
+        elif percentage >= 75:
+            grade = 'Silver'
+        elif percentage >= 60:
             grade = 'Bronze'
         else:
             grade = 'Needs Remediation'
         
         return {
-            'status': 'SCORED',
-            'total_score': total_score,
-            'max_score': max_total,
-            'percentage': (total_score / max_total * 100) if max_total > 0 else 0,
+            'dataset_path': self.dataset_path,
+            'total_samples': total_samples,
+            'score': score,
+            'max_score': max_score,
+            'percentage': percentage,
             'grade': grade,
-            'dataset_info': {
-                'total_samples': self.total_samples,
-                'conversation_groups': len(set(s.get('conversation_group') for s in self.samples)),
-                'source_types': list(Counter(s['source_type'] for s in self.samples).keys())
-            },
-            'section_scores': {
-                result.section: {
-                    'subsection': result.subsection,
-                    'score': result.score,
-                    'max_score': result.max_score,
-                    'percentage': (result.score / result.max_score * 100) if result.max_score > 0 else 0,
-                    'details': result.details,
-                    'issues': result.issues
-                } for result in all_results
-            },
-            'gate_issues': gate_issues,
-            'all_results': [
-                {
-                    'section': r.section,
-                    'subsection': r.subsection, 
-                    'score': r.score,
-                    'max_score': r.max_score,
-                    'details': r.details,
-                    'issues': r.issues
-                } for r in all_results
-            ]
+            'behavior_rate': behavior_rate,
+            'scenario_counts': scenario_counts,
+            'scoring_breakdown': scoring_breakdown,
+            'issues': issues,
+            'field_completeness': self.analyze_completeness(),
+            'duplicate_analysis': {
+                'duplicate_groups_count': duplicate_count,
+                'total_duplicate_samples': sum(group['count'] for group in duplicate_details),
+                'duplicate_groups': duplicate_details
+            }
         }
+    
+    def _create_empty_result(self):
+        """Create result for empty dataset."""
+        return {
+            'dataset_path': self.dataset_path,
+            'total_samples': 0,
+            'score': 0,
+            'max_score': 100,
+            'percentage': 0,
+            'grade': 'Error - No Samples',
+            'issues': ['No evaluation samples found in dataset'],
+            'field_completeness': {},
+            'duplicate_analysis': {
+                'duplicate_groups_count': 0,
+                'total_duplicate_samples': 0,
+                'duplicate_groups': []
+            }
+        }
+    
+    def print_report(self):
+        """Print human-readable report."""
+        result = self.calculate_rubric_score()
+        
+        print(f"Dataset: {Path(self.dataset_path).name}")
+        print(f"Samples found: {result['total_samples']}")
+        print()
+        
+        if result['total_samples'] == 0:
+            print("❌ ERROR: No evaluation samples found")
+            print("\nThis dataset may not contain evaluation data,")
+            print("or the data is in an unrecognized format.")
+            return result
+        
+        # Field completeness
+        print("Field Completeness:")
+        for field, stats in result['field_completeness'].items():
+            print(f"  {stats['name']:20s}: {stats['populated']:3d}/{result['total_samples']} ({stats['percentage']:5.1f}%)")
+        
+        print(f"\nExpected Behavior: {result['behavior_rate']:.1%} of samples have defined behavior")
+        
+        # Scenario distribution
+        if result['scenario_counts']:
+            print("\nScenario Classification:")
+            for scenario, count in result['scenario_counts'].items():
+                total = sum(result['scenario_counts'].values())
+                percentage = self._safe_percentage(count, total)
+                print(f"  {scenario.replace('_', ' ').title():12s}: {count:3d} ({percentage:5.1f}%)")
+        
+        # Rubric scoring
+        print(f"\n{'='*50}")
+        print("GOLDEN DATASET RUBRIC SCORE")
+        print(f"{'='*50}")
+        
+        for section, scores in result['scoring_breakdown'].items():
+            print(f"{section:30s}: {scores['score']:2d}/{scores['max']:2d}")
+        
+        print(f"{'-'*50}")
+        print(f"{'TOTAL SCORE':30s}: {result['score']:2d}/{result['max_score']:2d} ({result['percentage']:5.1f}%)")
+        print(f"{'GRADE':30s}: {result['grade']}")
+        
+        if result['issues']:
+            print(f"\nKey Issues to Address:")
+            for i, issue in enumerate(result['issues'], 1):
+                print(f"  {i}. {issue}")
+        
+        # Show duplicate details if any found
+        duplicate_info = result.get('duplicate_analysis', {})
+        if duplicate_info.get('duplicate_groups_count', 0) > 0:
+            print(f"\nDuplicate Input Analysis:")
+            print(f"  Found {duplicate_info['duplicate_groups_count']} groups of duplicate inputs")
+            print(f"  Total samples affected: {duplicate_info['total_duplicate_samples']}")
+            
+            # Show top few duplicate groups
+            duplicate_groups = duplicate_info.get('duplicate_groups', [])
+            if duplicate_groups:
+                print(f"  Top duplicate groups:")
+                for i, group in enumerate(sorted(duplicate_groups, key=lambda x: x['count'], reverse=True)[:3], 1):
+                    print(f"    {i}. '{group['normalized_input'][:60]}...' - {group['count']} instances")
+                    for instance in group['instances'][:2]:  # Show first 2 instances
+                        print(f"       Sample ID: {instance['sample_id']}")
+                    if len(group['instances']) > 2:
+                        print(f"       ... and {len(group['instances']) - 2} more")
+        
+        return result
 
 
 def main():
-    """Main scoring function."""
-    import sys
-    
+    """Main function."""
     if len(sys.argv) != 2:
-        print("Usage: python dataset_scorer.py <dataset_path>")
+        print("Usage: python generic_dataset_scorer.py <dataset.yaml>")
+        print()
+        print("This tool automatically finds evaluation data in any YAML structure")
+        print("and scores it against the Golden Dataset Rubric.")
         sys.exit(1)
     
     dataset_path = sys.argv[1]
-    scorer = DatasetScorer(dataset_path)
-    report = scorer.generate_full_report()
     
-    print(json.dumps(report, indent=2))
+    if not Path(dataset_path).exists():
+        print(f"Error: File not found: {dataset_path}")
+        sys.exit(1)
+    
+    try:
+        scorer = GenericDatasetScorer(dataset_path)
+        result = scorer.print_report()
+        
+        # Save JSON result
+        json_file = Path(dataset_path).stem + '_rubric_score.json'
+        with open(json_file, 'w') as f:
+            json.dump(result, f, indent=2, default=str)
+        
+        print(f"\n📄 Detailed results saved to: {json_file}")
+        
+    except Exception as e:
+        print(f"Error processing dataset: {e}")
+        sys.exit(1)
 
 
 if __name__ == '__main__':

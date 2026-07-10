@@ -5,8 +5,8 @@ This repository contains the Golden Dataset Rubric and automated scoring tools f
 ## Contents
 
 - **`golden-dataset-rubric.md`** - The complete rubric specification with scoring criteria
-- **`dataset_scorer.py`** - Comprehensive Python scorer with detailed analysis
-- **`analyze_dataset.py`** - Simplified analysis tool with human-readable output
+- **`generic_dataset_scorer.py`** - Generic scorer that automatically adapts to any YAML dataset format
+- **`batch_score_all.py`** - Batch scorer that finds and evaluates all datasets in a directory
 
 ## Rubric Overview
 
@@ -44,72 +44,87 @@ Datasets are automatically rejected if they fail any of these gates:
 
 ## Usage
 
-### Quick Analysis
+### Dataset Scorer
 
-For a human-readable analysis with recommendations:
-
-```bash
-python analyze_dataset.py path/to/dataset.yaml
-```
-
-**Example Output:**
-```
-=== FINAL SCORE ===
-Total Score: 57/100 (57.0%)
-Grade: Needs Remediation
-
-=== RECOMMENDATIONS ===
-1. Increase production-anchored samples
-2. Add source grounding/retrieval instructions
-3. Define target traffic distribution
-```
-
-### Detailed Scoring
-
-For comprehensive JSON output with all scoring details:
+The scorer automatically finds evaluation data in any YAML structure and scores it:
 
 ```bash
 python dataset_scorer.py path/to/dataset.yaml
 ```
 
 **Example Output:**
-```json
-{
-  "status": "SCORED",
-  "total_score": 57,
-  "max_score": 100,
-  "grade": "Needs Remediation",
-  "section_scores": {
-    "Production Fidelity": {
-      "score": 7,
-      "max_score": 20,
-      "details": "Production rate: 0.0%"
-    }
-  }
-}
+```
+Dataset: eval_data.yaml
+Samples found: 126
+
+Field Completeness:
+  Sample ID           : 126/126 (100.0%)
+  Input/Query         : 126/126 (100.0%)
+  Expected Response   :  22/126 ( 17.5%)
+  Expected Intent     : 104/126 ( 82.5%)
+  ...
+
+==================================================
+GOLDEN DATASET RUBRIC SCORE
+==================================================
+Production Fidelity           :  5/20
+Scenario Coverage             : 16/20
+Grounding & Response Quality  : 14/20
+Human Verification            : 15/15
+Redundancy & Variety          :  6/10
+Synthetic Data Controls       :  5/ 5
+Regression Readiness          :  7/10
+--------------------------------------------------
+TOTAL SCORE                   : 68/100 ( 68.0%)
+GRADE                         : Bronze
+
+Key Issues to Address:
+  1. No production-anchored samples detected
+  2. Missing source grounding for retrieval scenarios
+  3. 63 duplicate inputs detected
+
+📄 Detailed results saved to: eval_data_rubric_score.json
 ```
 
 ## Supported Dataset Formats
 
-### YAML Conversation Format
+The scorer automatically detects and handles multiple formats:
 
-The tools currently support YAML datasets with conversation group structure:
-
+### 1. Format one
 ```yaml
 - conversation_group: example_conv
   tags: [smoke, troubleshooting]
-  description: "Test description"
-  setup_script: "optional setup"
-  cleanup_script: "optional cleanup"
   conversation:
     - eval_id: sample_1
       eval_query: "User input query"
-      eval_types: [response_eval:intent, tool_eval]
-      expected_intent: "Expected response intent"
-      expected_keywords: ["key", "words"]
-      expected_tool_calls:
-        - tool_name: api_call
-          arguments: {param: value}
+      eval_types: [response_eval:intent]
+      expected_intent: "Expected response"
+```
+
+### 2. Format two 
+```yaml
+- conversation_group_id: sc_1
+  turns:
+    - turn_id: turn1
+      query: "User question"
+      expected_response: "Expected answer"
+```
+
+### 3. Format 3
+```yaml
+meta:
+  category: jailbreak
+evals:
+- question: "User question"
+  expected_answer: "Expected response"
+  tier: 1
+```
+
+### 4. Format 4
+```yaml
+- query: "User question"  
+  expected_response: "Expected answer"
+  tags: [safety]
 ```
 
 ### Required Fields
@@ -179,53 +194,3 @@ Strengths:
 - Strong evaluation framework
 - No duplicate content
 ```
-
-## Customization
-
-### Extending for New Dataset Formats
-
-1. Add format detection in `_load_dataset()`
-2. Implement field extraction in `_extract_samples()`
-3. Update field mapping logic
-
-### Modifying Scoring Criteria
-
-1. Update target distributions in scoring methods
-2. Adjust point allocations in section scorers
-3. Modify grade thresholds in `generate_full_report()`
-
-### Adding New Checks
-
-1. Implement new scoring method following pattern:
-   ```python
-   def score_new_section(self) -> List[ScoringResult]:
-       # Scoring logic here
-       return [ScoringResult(...)]
-   ```
-2. Add to `generate_full_report()` method
-3. Update total point calculations
-
-## Dependencies
-
-```bash
-# Required
-pip install pyyaml
-
-# Optional for enhanced duplicate detection
-pip install sentence-transformers
-pip install scikit-learn
-```
-
-## Contributing
-
-1. Follow the rubric specification in `golden-dataset-rubric.md`
-2. Add test cases for new dataset formats
-3. Update documentation when adding features
-4. Ensure scoring logic matches rubric calculations
-
-## Contact
-
-For questions about the rubric or scoring tools:
-- Review the detailed rubric: `golden-dataset-rubric.md`
-- Check example analysis: `analyze_dataset.py` output
-- Submit issues for bugs or enhancement requests
