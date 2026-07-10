@@ -90,7 +90,7 @@ Key Issues to Address:
 
 The scorer automatically detects and handles multiple formats:
 
-### 1. Format one
+### 1. Conversation Groups Format
 ```yaml
 - conversation_group: example_conv
   tags: [smoke, troubleshooting]
@@ -101,7 +101,7 @@ The scorer automatically detects and handles multiple formats:
       expected_intent: "Expected response"
 ```
 
-### 2. Format two 
+### 2. Turn-based Conversations Format
 ```yaml
 - conversation_group_id: sc_1
   turns:
@@ -110,7 +110,7 @@ The scorer automatically detects and handles multiple formats:
       expected_response: "Expected answer"
 ```
 
-### 3. Format 3
+### 3. Structured Evaluation Sets Format
 ```yaml
 meta:
   category: jailbreak
@@ -120,7 +120,7 @@ evals:
   tier: 1
 ```
 
-### 4. Format 4
+### 4. Simple Questions Format
 ```yaml
 - query: "User question"  
   expected_response: "Expected answer"
