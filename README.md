@@ -6,7 +6,6 @@ This repository contains the Golden Dataset Rubric and automated scoring tools f
 
 - **`golden-dataset-rubric.md`** - The complete rubric specification with scoring criteria
 - **`generic_dataset_scorer.py`** - Generic scorer that automatically adapts to any YAML dataset format
-- **`batch_score_all.py`** - Batch scorer that finds and evaluates all datasets in a directory
 
 ## Rubric Overview
 
